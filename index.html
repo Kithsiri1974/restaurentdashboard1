@@ -1,0 +1,598 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ORDER REQUEST CONTROL</title>
+    <link rel="stylesheet" href="styles.css">
+    <style>
+        .modal-backdrop {
+            position: fixed;
+            inset: 0;
+            background: rgba(0, 0, 0, 0.45);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            z-index: 9999;
+        }
+        .modal-card {
+            background: #fff;
+            border: 1px solid #7f9db9;
+            padding: 16px 20px;
+            min-width: 320px;
+            max-width: 440px;
+            box-shadow: 0 4px 16px rgba(0,0,0,0.25);
+        }
+        .modal-title {
+            font-weight: bold;
+            margin-bottom: 10px;
+            font-size: 15px;
+        }
+        .modal-row {
+            margin-bottom: 10px;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            font-size: 13px;
+        }
+        .modal-actions {
+            display: flex;
+            justify-content: flex-end;
+            gap: 8px;
+            margin-top: 12px;
+        }
+    </style>
+</head>
+<body>
+
+    <div class="main-app-container">
+        
+        <!-- Top Main Menu Bar -->
+        <div class="top-menu-bar">
+            <div class="menu-item">
+                <span class="menu-label">File</span>
+                <div class="dropdown-content">
+                    <a href="#" id="menuStockMast" onclick="showStockMast(); return false;">Stock Mast</a>
+                    <a href="#" id="menuOrderReq" onclick="showOrderReq(); return false;">Order Request</a>
+                    <a href="#" onclick="window.location.reload(); return false;">Refresh Page</a>
+                    <a href="#" onclick="clearSearch(); return false;">Clear Filters</a>
+                </div>
+            </div>
+            <div class="menu-item">
+                <span class="menu-label">Menu</span>
+                <div class="dropdown-content">
+                    <a href="#" onclick="focusNewItem(); return false;">New Item Entry</a>
+                    <a href="#" onclick="alert('Stock Mast Control System v1.0'); return false;">About System</a>
+                </div>
+            </div>
+        </div>
+
+        <!-- WORKSPACE 1: Stock Mast Workspace -->
+        <div id="stockMastWorkspace" class="workspace-area" style="display: none;">
+            
+            <div class="app-title-header">STOCK_MAST CONTROL</div>
+
+            <div class="top-controls-bar">
+                <div class="control-item">
+                    <span>ITEM TYPE:</span>
+                    <select id="itemTypeSelect" class="combo-select">
+                        <option value="">All Types</option>
+                    </select>
+                </div>
+                
+                <div class="control-item">
+                    <span>ITEM CATEGORY:</span>
+                    <select id="itemCatSelect" class="combo-select">
+                        <option value="">All Categories</option>
+                    </select>
+                </div>
+            </div>
+
+            <div class="content-split-panel">
+
+                <!-- LEFT PANEL: Table View & Search -->
+                <div class="table-box-container">
+                    <div class="box-subheading">View Database Details</div>
+                    <div class="banner-title">stock mast</div>
+
+                    <div class="search-bar-container">
+                        <input type="text" id="searchInput" placeholder="Search by Code + Size (e.g., 101 LARGE)..." oninput="filterStockItems()">
+                        <button type="button" class="btn-text-action" onclick="clearSearch()">[Clear Filters]</button>
+                    </div>
+
+                    <div class="table-wrapper">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>#</th>
+                                    <th>Image</th>
+                                    <th>Item Code</th>
+                                    <th>Description</th>
+                                    <th>Cat</th>
+                                    <th>Size</th>
+                                    <th>Unit</th>
+                                    <th>Qty Hand</th>
+                                    <th>Pur. Price</th>
+                                    <th>Sale Price</th>
+                                    <th>Status</th>
+                                    <th>Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody id="tableData">
+                                <!-- Dynamic stock rows loaded via script.js -->
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <!-- RIGHT PANEL: Stock Details Form -->
+                <div class="form-box-container">
+                    <div class="form-instruction">Select or edit item details below:</div>
+
+                    <form id="detailsForm">
+                        <input type="hidden" id="selectItCode">
+                        <input type="hidden" id="selectItSize">
+
+                        <div class="form-grid">
+                            <div class="form-row">
+                                <label for="inpCode">Item Code (it_code)</label>
+                                <input type="text" id="inpCode" required>
+                            </div>
+
+                            <div class="form-row">
+                                <label for="inpDesc">Description (it_desc)</label>
+                                <input type="text" id="inpDesc">
+                            </div>
+
+                            <div class="form-row">
+                                <label for="inpType">Item Type (item_type)</label>
+                                <input type="text" id="inpType">
+                            </div>
+
+                            <div class="form-row">
+                                <label for="inpCat">Category (item_cat)</label>
+                                <input type="text" id="inpCat">
+                            </div>
+
+                            <div class="form-row">
+                                <label for="inpSize">Size (item_size)</label>
+                                <input type="text" id="inpSize">
+                            </div>
+
+                            <div class="form-row">
+                                <label for="inpUnit">Unit (it_unit)</label>
+                                <input type="text" id="inpUnit">
+                            </div>
+
+                            <div class="form-row">
+                                <label for="inpQty">Stock in Hand (stock_in_hnd)</label>
+                                <input type="number" step="any" id="inpQty">
+                            </div>
+
+                            <div class="form-row">
+                                <label for="inpReorder">Reorder Level (reorderlevel)</label>
+                                <input type="number" step="any" id="inpReorder">
+                            </div>
+
+                            <div class="form-row">
+                                <label for="inpOpenStock">Open Stock (open_stock)</label>
+                                <input type="number" step="any" id="inpOpenStock">
+                            </div>
+
+                            <div class="form-row">
+                                <label for="inpFowdQty">Forward Qty (fowd_qty)</label>
+                                <input type="text" id="inpFowdQty">
+                            </div>
+
+                            <div class="form-row">
+                                <label for="inpDayOpenBal">Day Open Bal (dayopenbal)</label>
+                                <input type="number" step="any" id="inpDayOpenBal">
+                            </div>
+
+                            <div class="form-row">
+                                <label for="inpDayCloseBal">Day Close Bal (dayclosebal)</label>
+                                <input type="number" step="any" id="inpDayCloseBal">
+                            </div>
+
+                            <div class="form-row">
+                                <label for="inpPurPrice">Purchase Price (it_uprise_pur)</label>
+                                <input type="number" step="0.01" id="inpPurPrice">
+                            </div>
+
+                            <div class="form-row">
+                                <label for="inpSalPrice">Sale Price (it_uprise_sal)</label>
+                                <input type="number" step="0.01" id="inpSalPrice">
+                            </div>
+
+                            <div class="form-row">
+                                <label for="inpOpenStockDate">Open Stock Date</label>
+                                <input type="datetime-local" id="inpOpenStockDate">
+                            </div>
+
+                            <div class="form-row">
+                                <label for="inpProcesDate">Process Date</label>
+                                <input type="datetime-local" id="inpProcesDate">
+                            </div>
+
+                            <div class="form-row">
+                                <label for="inpLastPurchDate">Last Purchase Date</label>
+                                <input type="date" id="inpLastPurchDate">
+                            </div>
+
+                            <div class="form-row">
+                                <label for="inpRack">Rack No (rack_no)</label>
+                                <input type="text" id="inpRack">
+                            </div>
+
+                            <div class="form-row">
+                                <label for="inpUser">User Name (user_name)</label>
+                                <input type="text" id="inpUser">
+                            </div>
+
+                            <div class="form-row">
+                                <label for="inpSoftDrBeer">Soft Drink / Beer (softdrbeer)</label>
+                                <input type="text" id="inpSoftDrBeer">
+                            </div>
+
+                            <div class="form-row">
+                                <label for="inpMapItCode">Map Item Code (mapit_code)</label>
+                                <input type="text" id="inpMapItCode">
+                            </div>
+
+                            <div class="form-row">
+                                <label for="inpTdSpecial">TD Special (td_special)</label>
+                                <input type="text" id="inpTdSpecial">
+                            </div>
+
+                            <div class="form-row full-width">
+                                <label for="inpPicLink">Picture Link (pic_link)</label>
+                                <input type="text" id="inpPicLink" placeholder="Enter image URL...">
+                                <div class="image-preview-wrapper">
+                                    <img id="imgPreview" src="" alt="Item Preview" style="display: none;">
+                                </div>
+                            </div>
+
+                            <div class="form-row full-width">
+                                <label for="inpRemarks">Remarks (remarks)</label>
+                                <textarea id="inpRemarks" rows="2"></textarea>
+                            </div>
+                        </div>
+
+                        <div class="form-bottom-actions">
+                            <button type="submit" class="btn-text-action">[Save All Changes]</button>
+                            <button type="button" id="cancelBtn" class="btn-text-action">[Cancel]</button>
+                        </div>
+                    </form>
+                </div>
+
+            </div>
+        </div>
+
+        <!-- WORKSPACE 2: Order Request Workspace (ord_req) -->
+        <div id="orderReqWorkspace" class="workspace-area" style="display: block;">
+            
+            <div class="app-title-header">ORDER REQUEST CONTROL</div>
+
+            <div class="content-split-panel">
+
+                <!-- LEFT PANEL: Order Request Table View -->
+                <div class="table-box-container">
+                    <div class="box-subheading">View Database Details</div>
+                    <div class="banner-title">order request</div>
+
+                    <!-- SEARCH BAR & FILTER COMBOS CONTAINER -->
+                    <div class="search-bar-container">
+                        <input type="text" id="ordSearchInput" placeholder="Search by Req No, Item Code, Size, Table No..." oninput="filterOrderRequests()">
+                        
+                        <select id="filterTableNo" class="combo-select" onchange="filterOrderRequests()">
+                            <option value="">All Tables</option>
+                        </select>
+
+                        <select id="filterReqNo" class="combo-select" onchange="filterOrderRequests()">
+                            <option value="">All Req Nos</option>
+                        </select>
+
+                        <button type="button" id="ordFinalBillBtn" class="btn-text-action" onclick="finalTheBill()">[Final the Bill]</button>
+                        <button type="button" class="btn-text-action" onclick="clearOrdSearch()">[Clear Filters]</button>
+                    </div>
+
+                    <div class="table-wrapper">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>#</th>
+                                    <th>Req No</th>
+                                    <th>Req Date & Time</th>
+                                    <th>Table No</th>
+                                    <th>Item Code</th>
+                                    <th>Description</th>
+                                    <th>Size</th>
+                                    <th>Req Qty</th>
+                                    <th>Tele No</th>
+                                    <th>User</th>
+                                    <th>Status</th>
+                                    <th>Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody id="ordTableData">
+                                <!-- Dynamic order request rows loaded via script.js -->
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <!-- RIGHT PANEL: Order Request Form (ord_req Table) -->
+                <div class="form-box-container">
+                    <div class="form-instruction">Select or edit order request details below:</div>
+
+                    <form id="ordReqForm">
+                        <input type="hidden" id="selectOrdReqNo">
+                        <input type="hidden" id="selectOrdItCode">
+                        <input type="hidden" id="selectOrdItSize">
+
+                        <div class="form-grid">
+                            <div class="form-row">
+                                <label for="inpOrdReqNo">Req No (req_no)</label>
+                                <input type="text" id="inpOrdReqNo" required>
+                            </div>
+
+                            <div class="form-row">
+                                <label for="inpOrdReqDate">Req Date & Time (req_date)</label>
+                                <input type="datetime-local" id="inpOrdReqDate" required>
+                            </div>
+
+                            <div class="form-row">
+                                <label for="inpOrdTableNo">Table No (table_no)</label>
+                                <input type="text" id="inpOrdTableNo">
+                            </div>
+
+                            <div class="form-row">
+                                <label for="inpOrdItCode">Item Code (it_code)</label>
+                                <input type="text" id="inpOrdItCode" required>
+                            </div>
+
+                            <div class="form-row">
+                                <label for="inpOrdItDesc">Description (it_desc)</label>
+                                <input type="text" id="inpOrdItDesc">
+                            </div>
+
+                            <div class="form-row">
+                                <label for="inpOrdItSize">Size (item_size)</label>
+                                <input type="text" id="inpOrdItSize">
+                            </div>
+
+                            <div class="form-row">
+                                <label for="inpOrdReqQty">Req Qty (req_qty)</label>
+                                <input type="number" step="any" id="inpOrdReqQty" required>
+                            </div>
+
+                            <div class="form-row">
+                                <label for="inpOrdUnit">Unit (it_unit)</label>
+                                <input type="text" id="inpOrdUnit">
+                            </div>
+
+                            <div class="form-row">
+                                <label for="inpOrdTeleNo">Tele No (teleno)</label>
+                                <input type="text" id="inpOrdTeleNo">
+                            </div>
+
+                            <div class="form-row">
+                                <label for="inpOrdUser">User / Steward (user)</label>
+                                <input type="text" id="inpOrdUser" list="stewardUserList" placeholder="Select or type user...">
+                                <datalist id="stewardUserList"></datalist>
+                            </div>
+
+                            <div class="form-row">
+                                <label for="inpOrdStatus">Status (status)</label>
+                                <select id="inpOrdStatus">
+                                    <option value="PENDING">PENDING</option>
+                                    <option value="Kitchen">Kitchen</option>
+                                    <option value="Bar">Bar</option>
+                                    <option value="Take">Take</option>
+                                    <option value="HNDto STU">HNDto STU</option>
+                                    <option value="SERVED">SERVED</option>
+                                    <option value="COMPLETED">COMPLETED</option>
+                                </select>
+                            </div>
+
+                            <div class="form-row">
+                                <label for="inpOrdReqOk">Req OK (req_ok)</label>
+                                <select id="inpOrdReqOk" class="combo-select">
+                                    <option value="false">False</option>
+                                    <option value="true">True</option>
+                                </select>
+                            </div>
+
+                            <div class="form-row full-width">
+                                <label for="inpOrdRemarks">Remarks (remarks)</label>
+                                <textarea id="inpOrdRemarks" rows="2"></textarea>
+                            </div>
+                        </div>
+
+                        <div class="form-bottom-actions">
+                            <button type="submit" class="btn-text-action">[Save All Changes]</button>
+                            <button type="button" id="ordCancelBtn" class="btn-text-action" onclick="resetOrdForm()">[Cancel]</button>
+                        </div>
+                    </form>
+                </div>
+
+            </div>
+        </div>
+
+    </div>
+
+    <!-- Modal for picking Steward / User when pressing [OK] on PENDING -->
+    <div id="pendingOkModal" class="modal-backdrop" style="display: none;">
+        <div class="modal-card">
+            <div class="modal-title">Confirm PENDING Order &amp; Assign KOT User</div>
+            <div class="modal-row">
+                <span id="pendingOkSummary"></span>
+            </div>
+            <div class="modal-row">
+                <label for="pendingUserSelect">Steward / User (writes to kot.user_name &amp; steward_name)</label>
+                <select id="pendingUserSelect" class="combo-select"></select>
+            </div>
+            <div class="modal-row">
+                <label for="pendingUserCustom">Or type custom name</label>
+                <input type="text" id="pendingUserCustom" placeholder="e.g., aruna, nilantha">
+            </div>
+            <div class="modal-actions">
+                <button type="button" id="pendingOkConfirmBtn" class="btn-text-action">[Confirm &amp; Update KOT]</button>
+                <button type="button" id="pendingOkCancelBtn" class="btn-text-action">[Cancel]</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let pendingOkResolver = null;
+
+        function escapeHtmlText(value) {
+            return String(value ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        // Format "2026-12-23 01:56" -> "Dec 23 01:56"
+        window.formatReqDate = function formatReqDate(dateStr) {
+            if (!dateStr) return '';
+            const cleaned = String(dateStr).trim().replace(/\s+/g, ' ');
+            const match = cleaned.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/);
+            if (match) {
+                const [, , monthStr, day, hours, minutes] = match;
+                const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+                const monthName = months[parseInt(monthStr, 10) - 1] || monthStr;
+                return `${monthName} ${day} ${hours}:${minutes}`;
+            }
+
+            const d = new Date(cleaned.replace(' ', 'T'));
+            if (isNaN(d)) return dateStr;
+            const month = d.toLocaleString('en-US', { month: 'short' });
+            const day = String(d.getDate()).padStart(2, '0');
+            const hours = String(d.getHours()).padStart(2, '0');
+            const minutes = String(d.getMinutes()).padStart(2, '0');
+            return `${month} ${day} ${hours}:${minutes}`;
+        };
+
+        // Automatically format the 3rd column (Req Date & Time) whenever rows load into #ordTableData
+        function formatOrdTableDates() {
+            const tbody = document.getElementById('ordTableData');
+            if (!tbody) return;
+            const cells = tbody.querySelectorAll('tr td:nth-child(3)');
+            cells.forEach((cell) => {
+                const raw = cell.textContent.trim();
+                if (!raw || /^[A-Z][a-z]{2}\s+\d{2}\s+\d{2}:\d{2}$/.test(raw)) return;
+                const formatted = window.formatReqDate(raw);
+                if (formatted && formatted !== raw) {
+                    cell.textContent = formatted;
+                }
+            });
+        }
+
+        const ordTableBody = document.getElementById('ordTableData');
+        if (ordTableBody) {
+            const ordDateObserver = new MutationObserver(() => {
+                formatOrdTableDates();
+            });
+            ordDateObserver.observe(ordTableBody, { childList: true, subtree: true });
+        }
+
+        function resolvePendingOk(value) {
+            const modal = document.getElementById('pendingOkModal');
+            if (modal) modal.style.display = 'none';
+            if (pendingOkResolver) {
+                const resolve = pendingOkResolver;
+                pendingOkResolver = null;
+                resolve(value);
+            }
+        }
+
+        async function loadStewardUsers() {
+            const select = document.getElementById('pendingUserSelect');
+            const datalist = document.getElementById('stewardUserList');
+            const fallbackUsers = ['aruna', 'nilantha'];
+            let users = fallbackUsers;
+
+            try {
+                const res = await fetch('/api/users', { cache: 'no-store' });
+                if (res.ok) {
+                    const data = await res.json();
+                    const list = Array.isArray(data) ? data : (data.rows || data.data || []);
+                    const names = list
+                        .map(u => (typeof u === 'string' ? u : (u.user_name ?? u.username ?? u.name ?? u.user ?? '')))
+                        .map(s => String(s).trim())
+                        .filter(Boolean);
+                    if (names.length) users = [...new Set(names)];
+                }
+            } catch (_) {
+                // Keep fallback list if /api/users is not present
+            }
+
+            const optionsHtml = users
+                .map(u => `<option value="${escapeHtmlText(u)}">${escapeHtmlText(u)}</option>`)
+                .join('');
+            if (select) select.innerHTML = optionsHtml;
+            if (datalist) datalist.innerHTML = optionsHtml;
+        }
+
+        window.openPendingOkModal = function openPendingOkModal(rowData = {}) {
+            const modal = document.getElementById('pendingOkModal');
+            const summary = document.getElementById('pendingOkSummary');
+            const select = document.getElementById('pendingUserSelect');
+            const custom = document.getElementById('pendingUserCustom');
+
+            summary.textContent = `Req: ${rowData.req_no || ''} | Table: ${rowData.table_no || ''} | Item: ${rowData.it_code || ''} (${rowData.item_size || ''})`;
+            custom.value = '';
+            if (rowData.user && Array.from(select.options).some(o => o.value === rowData.user)) {
+                select.value = rowData.user;
+            } else if (rowData.user) {
+                custom.value = rowData.user;
+            }
+
+            modal.style.display = 'flex';
+            return new Promise((resolve) => {
+                pendingOkResolver = resolve;
+            });
+        };
+
+        document.getElementById('pendingOkCancelBtn').addEventListener('click', () => {
+            resolvePendingOk(null);
+        });
+
+        document.getElementById('pendingOkConfirmBtn').addEventListener('click', () => {
+            const select = document.getElementById('pendingUserSelect');
+            const custom = document.getElementById('pendingUserCustom');
+            const chosenUser = (custom.value || select.value || '').trim();
+            resolvePendingOk(chosenUser || null);
+        });
+
+        // Wire this inside your script.js [OK] click handler:
+        window.confirmPendingAndUpdateKot = async function confirmPendingAndUpdateKot(rowData) {
+            const chosenUser = await window.openPendingOkModal(rowData);
+            if (!chosenUser) return null;
+
+            const payload = {
+                req_no: rowData.req_no,
+                table_no: rowData.table_no,
+                it_code: rowData.it_code,
+                item_size: rowData.item_size,
+                user_name: chosenUser,
+                steward_name: chosenUser
+            };
+
+            const res = await fetch('/api/ord-req/ok', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            if (!res.ok) throw new Error(`Failed to update KOT user (${res.status})`);
+            return res.json();
+        };
+
+        loadStewardUsers();
+    </script>
+    <script src="script.js"></script>
+</body>
+</html>
