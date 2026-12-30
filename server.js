@@ -18,7 +18,7 @@ const pool = new Pool({
 // Middleware
 app.use(express.json());
 
-// Serve static assets from public and root folders
+// Serve static assets from public and root folders (without hijacking /api)
 const publicDir = path.join(__dirname, 'public');
 app.use(express.static(publicDir, { index: false }));
 app.use(express.static(__dirname, { index: false }));
