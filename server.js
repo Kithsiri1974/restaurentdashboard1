@@ -10,7 +10,6 @@ const PORT = process.env.PORT || 3000;
 const rawConnectionString = process.env.DATABASE_URL || '';
 const isLocalDb = !rawConnectionString || /localhost|127\.0\.0.1/.test(rawConnectionString);
 
-// Strip sslmode from the query string if present so pg doesn't override the explicit ssl object
 let connectionString = rawConnectionString;
 try {
   if (rawConnectionString) {
