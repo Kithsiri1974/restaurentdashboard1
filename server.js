@@ -8,15 +8,11 @@ const PORT = process.env.PORT || 3000;
 
 // PostgreSQL Connection Setup (Neon Cloud DB)
 const connectionString = process.env.DATABASE_URL;
-if (!connectionString) {
-  console.warn('DATABASE_URL is not set. Database queries will fail until configured.');
-}
+const isLocalDb = !connectionString || /localhost|127\.0\.0\.1/.test(connectionString);
 
 const pool = new Pool({
   connectionString,
-  ssl: connectionString && !connectionString.includes('localhost') && !connectionString.includes('127.0.0.1')
-    ? { rejectUnauthorized: false }
-    : false,
+  ssl: isLocalDb ? false : { rejectUnauthorized: false },
   max: 5,
   idleTimeoutMillis: 30000,
   connectionTimeoutMillis: 10000
@@ -34,7 +30,7 @@ const publicDir = path.join(__dirname, 'public');
 app.use(express.static(publicDir, { index: false }));
 app.use(express.static(__dirname, { index: false }));
 
-// Import separate route module for Order Requests (ord_req table) if present
+// Optional separate route module for Order Requests (ord_req table)
 let orderRequestsRouter;
 try {
   orderRequestsRouter = require('./api/ordReq')(pool);
@@ -42,7 +38,7 @@ try {
   try {
     orderRequestsRouter = require('./ordReq')(pool);
   } catch (err) {
-    // Optional module not present; inline /api/ord-req routes below handle requests.
+    // Inline /api/ord-req routes below handle requests when no external module exists.
   }
 }
 
@@ -64,7 +60,7 @@ const serveIndexHtml = (req, res) => {
 };
 
 // ==========================================================
-// HEALTH CHECK (Verify Vercel -> Neon connectivity)
+// HEALTH CHECK
 // ==========================================================
 app.get('/api/health', async (req, res) => {
   try {
@@ -99,7 +95,6 @@ app.get('/api/users', async (req, res) => {
 // ==========================================================
 // 1. STOCK MAST ENDPOINTS
 // ==========================================================
-
 app.get('/api/stock-view', async (req, res) => {
   try {
     const query = `
@@ -227,7 +222,6 @@ app.put('/api/stock/:it_code/:item_size', async (req, res) => {
     ];
 
     const result = await pool.query(updateQuery, values);
-
     if (result.rowCount === 0) {
       return res.status(404).json({ error: 'Item variant not found' });
     }
@@ -245,7 +239,6 @@ app.delete('/api/stock/:it_code/:item_size', async (req, res) => {
   try {
     const deleteQuery = `DELETE FROM stock_mast WHERE it_code = $1 AND COALESCE(item_size, '') = COALESCE($2, '')`;
     const result = await pool.query(deleteQuery, [it_code, (item_size || '').trim()]);
-
     if (result.rowCount === 0) {
       return res.status(404).json({ error: 'Item variant not found' });
     }
@@ -260,7 +253,6 @@ app.delete('/api/stock/:it_code/:item_size', async (req, res) => {
 // ==========================================================
 // 2. ORDER REQUEST ENDPOINTS (ord_req table)
 // ==========================================================
-
 app.get('/api/ord-req', async (req, res) => {
   try {
     const search = String(req.query.search || '').trim();
@@ -307,7 +299,6 @@ app.get('/api/ord-req', async (req, res) => {
   }
 });
 
-// GET: Print Bill items for a specific request number (Includes Unit Price from stock_mast)
 app.get('/api/ord-req/print-bill/:req_no', async (req, res) => {
   const { req_no } = req.params;
   try {
@@ -320,11 +311,9 @@ app.get('/api/ord-req/print-bill/:req_no', async (req, res) => {
       WHERE o.req_no = $1
     `;
     const { rows } = await pool.query(query, [req_no]);
-
     if (rows.length === 0) {
       return res.status(404).json({ error: 'No items found for this request number' });
     }
-
     res.json(rows);
   } catch (err) {
     console.error('Error fetching bill for printing:', err);
@@ -332,7 +321,6 @@ app.get('/api/ord-req/print-bill/:req_no', async (req, res) => {
   }
 });
 
-// POST: Finalize bill for a specific request number, set billfinal = 'Yes', and insert into sale
 app.post('/api/ord-req/final-bill', async (req, res) => {
   const { req_no } = req.body;
   if (!req_no) {
@@ -343,9 +331,7 @@ app.post('/api/ord-req/final-bill', async (req, res) => {
   try {
     await client.query('BEGIN');
 
-    const ordQuery = `SELECT * FROM ord_req WHERE req_no = $1`;
-    const ordResult = await client.query(ordQuery, [req_no]);
-
+    const ordResult = await client.query(`SELECT * FROM ord_req WHERE req_no = $1`, [req_no]);
     if (ordResult.rows.length === 0) {
       await client.query('ROLLBACK');
       return res.status(404).json({ error: 'No records found for this Request No.' });
@@ -353,28 +339,25 @@ app.post('/api/ord-req/final-bill', async (req, res) => {
 
     for (const item of ordResult.rows) {
       const saleNo = 'S' + Date.now() + Math.floor(Math.random() * 1000);
-
-      const saleQuery = `
-        INSERT INTO sale (sal_no, sal_date, sal_date1, table_no, it_code, item_size, qty, it_desc, teleno, req_no)
-        VALUES ($1, NOW(), CURRENT_DATE, $2, $3, $4, $5, $6, $7, $8)
-      `;
-      await client.query(saleQuery, [
-        saleNo,
-        item.table_no || null,
-        item.it_code,
-        (item.item_size || '').trim(),
-        item.req_qty ?? item.qty ?? 1,
-        item.it_desc || null,
-        item.teleno || null,
-        item.req_no
-      ]);
+      await client.query(
+        `INSERT INTO sale (sal_no, sal_date, sal_date1, table_no, it_code, item_size, qty, it_desc, teleno, req_no)
+         VALUES ($1, NOW(), CURRENT_DATE, $2, $3, $4, $5, $6, $7, $8)`,
+        [
+          saleNo,
+          item.table_no || null,
+          item.it_code,
+          (item.item_size || '').trim(),
+          item.req_qty ?? item.qty ?? 1,
+          item.it_desc || null,
+          item.teleno || null,
+          item.req_no
+        ]
+      );
     }
 
-    const updateQuery = `UPDATE ord_req SET billfinal = 'Yes', status = 'COMPLETED' WHERE req_no = $1`;
-    await client.query(updateQuery, [req_no]);
-
+    await client.query(`UPDATE ord_req SET billfinal = 'Yes', status = 'COMPLETED' WHERE req_no = $1`, [req_no]);
     await client.query('COMMIT');
-    res.json({ success: true, message: 'Bill finalized successfully, records transferred to sale table, and billfinal updated to Yes.' });
+    res.json({ success: true, message: 'Bill finalized successfully.' });
   } catch (err) {
     await client.query('ROLLBACK');
     console.error('Error finalizing bill:', err);
@@ -392,27 +375,26 @@ app.post('/api/ord-req', async (req, res) => {
   const assignedUser = (user || user_name || '').trim() || null;
 
   try {
-    const query = `
-      INSERT INTO ord_req (req_no, req_date, table_no, it_code, it_desc, item_size, req_qty, it_unit, teleno, status, req_ok, time_ok, remarks, "user")
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-    `;
-    const values = [
-      req_no,
-      req_date || new Date(),
-      table_no || null,
-      it_code,
-      it_desc || null,
-      item_size ? String(item_size).trim() : null,
-      req_qty ?? qty ?? 1,
-      it_unit || null,
-      teleno || null,
-      status || 'PENDING',
-      isOk,
-      initialTimeOk,
-      remarks || null,
-      assignedUser
-    ];
-    await pool.query(query, values);
+    await pool.query(
+      `INSERT INTO ord_req (req_no, req_date, table_no, it_code, it_desc, item_size, req_qty, it_unit, teleno, status, req_ok, time_ok, remarks, "user")
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+      [
+        req_no,
+        req_date || new Date(),
+        table_no || null,
+        it_code,
+        it_desc || null,
+        item_size ? String(item_size).trim() : null,
+        req_qty ?? qty ?? 1,
+        it_unit || null,
+        teleno || null,
+        status || 'PENDING',
+        isOk,
+        initialTimeOk,
+        remarks || null,
+        assignedUser
+      ]
+    );
     res.status(201).json({ success: true, message: 'Order request created' });
   } catch (err) {
     console.error('Error creating ord_req:', err);
@@ -495,7 +477,7 @@ const handleOrdReqUpdate = async (req, res) => {
             await client.query('RELEASE SAVEPOINT bot_insert');
           } catch (botErr) {
             await client.query('ROLLBACK TO SAVEPOINT bot_insert');
-            console.warn('BOT insert skipped (missing table/trigger):', botErr.message);
+            console.warn('BOT insert skipped:', botErr.message);
           }
         }
       }
@@ -517,55 +499,47 @@ const handleOrdReqUpdate = async (req, res) => {
       const currentReqOk = existingRowQuery.rows[0].req_ok;
       const currentTimeOk = existingRowQuery.rows[0].time_ok;
       finalUser = assignedUser ?? existingRowQuery.rows[0].user ?? null;
-
-      if (isOk) {
-        finalTimeOk = !currentReqOk || !currentTimeOk ? new Date() : currentTimeOk;
-      } else {
-        finalTimeOk = null;
-      }
+      finalTimeOk = isOk ? (!currentReqOk || !currentTimeOk ? new Date() : currentTimeOk) : null;
     }
 
-    const query = `
-      UPDATE ord_req
-      SET
-        req_date = COALESCE($1, req_date),
-        table_no = $2,
-        it_code = COALESCE($3, it_code),
-        it_desc = $4,
-        item_size = $5,
-        req_qty = $6,
-        it_unit = $7,
-        teleno = $8,
-        status = $9,
-        req_ok = $10,
-        time_ok = $11,
-        remarks = $12,
-        "user" = $13
-      WHERE req_no = $14
-        AND ($15::text = '' OR it_code = $15::text)
-        AND COALESCE(item_size, '') = $16::text
-    `;
-
-    const values = [
-      parsedDate,
-      table_no || null,
-      newItCode || null,
-      it_desc || null,
-      newItemSize || null,
-      parsedQty,
-      it_unit || null,
-      teleno || null,
-      status || 'PENDING',
-      isOk,
-      finalTimeOk,
-      remarks || null,
-      finalUser,
-      matchReqNo,
-      matchItCode,
-      matchItemSize
-    ];
-
-    const result = await client.query(query, values);
+    const result = await client.query(
+      `UPDATE ord_req
+       SET
+         req_date = COALESCE($1, req_date),
+         table_no = $2,
+         it_code = COALESCE($3, it_code),
+         it_desc = $4,
+         item_size = $5,
+         req_qty = $6,
+         it_unit = $7,
+         teleno = $8,
+         status = $9,
+         req_ok = $10,
+         time_ok = $11,
+         remarks = $12,
+         "user" = $13
+       WHERE req_no = $14
+         AND ($15::text = '' OR it_code = $15::text)
+         AND COALESCE(item_size, '') = $16::text`,
+      [
+        parsedDate,
+        table_no || null,
+        newItCode || null,
+        it_desc || null,
+        newItemSize || null,
+        parsedQty,
+        it_unit || null,
+        teleno || null,
+        status || 'PENDING',
+        isOk,
+        finalTimeOk,
+        remarks || null,
+        finalUser,
+        matchReqNo,
+        matchItCode,
+        matchItemSize
+      ]
+    );
 
     if (result.rowCount === 0) {
       await client.query('ROLLBACK');
@@ -583,12 +557,8 @@ const handleOrdReqUpdate = async (req, res) => {
   }
 };
 
-// POST alias for the modal OK confirmation helper in index.html
 app.post('/api/ord-req/ok', async (req, res) => {
-  req.body = {
-    ...req.body,
-    req_ok: true
-  };
+  req.body = { ...req.body, req_ok: true };
   return handleOrdReqUpdate(req, res);
 });
 
@@ -600,13 +570,13 @@ app.put('/api/ord-req/:req_no/:it_code/:item_size', handleOrdReqUpdate);
 const handleOrdReqDelete = async (req, res) => {
   const { req_no, it_code, item_size } = req.params;
   try {
-    const query = `
-      DELETE FROM ord_req 
-      WHERE req_no = $1 
-        AND ($2::text IS NULL OR it_code = $2::text)
-        AND ($3::text IS NULL OR COALESCE(item_size, '') = $3::text)
-    `;
-    const result = await pool.query(query, [req_no, it_code || null, item_size !== undefined ? item_size.trim() : null]);
+    const result = await pool.query(
+      `DELETE FROM ord_req 
+       WHERE req_no = $1 
+         AND ($2::text IS NULL OR it_code = $2::text)
+         AND ($3::text IS NULL OR COALESCE(item_size, '') = $3::text)`,
+      [req_no, it_code || null, item_size !== undefined ? item_size.trim() : null]
+    );
     if (result.rowCount === 0) {
       return res.status(404).json({ error: 'Order request not found' });
     }
@@ -631,7 +601,6 @@ app.use('/api', (req, res) => {
 app.get('/', serveIndexHtml);
 app.get('/{*splat}', serveIndexHtml);
 
-// JSON error fallback
 app.use((err, req, res, next) => {
   console.error('Unhandled server error:', err);
   if (req.originalUrl.startsWith('/api')) {
