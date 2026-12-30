@@ -7,20 +7,21 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 
 // PostgreSQL Connection Setup (Neon Cloud DB)
+const connectionString = process.env.DATABASE_URL;
 const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
-  ssl: {
-    rejectUnauthorized: false,
-    sslmode: 'verify-full'
-  }
+  connectionString,
+  ssl: connectionString && !connectionString.includes('localhost')
+    ? { rejectUnauthorized: false }
+    : false
 });
 
 // Middleware
 app.use(express.json());
 
 // Serve static assets from public and root folders
-app.use(express.static(path.join(__dirname, 'public')));
-app.use(express.static(path.join(__dirname)));
+const publicDir = path.join(__dirname, 'public');
+app.use(express.static(publicDir, { index: false }));
+app.use(express.static(__dirname, { index: false }));
 
 // Import separate route module for Order Requests (ord_req table)
 let orderRequestsRouter;
@@ -40,9 +41,13 @@ if (orderRequestsRouter) {
 }
 
 const serveIndexHtml = (req, res) => {
-  res.sendFile(path.join(__dirname, 'public', 'index.html'), (err) => {
+  res.sendFile(path.join(publicDir, 'index.html'), (err) => {
     if (err) {
-      res.sendFile(path.join(__dirname, 'index.html'));
+      res.sendFile(path.join(__dirname, 'index.html'), (err2) => {
+        if (err2) {
+          res.status(404).send('index.html not found');
+        }
+      });
     }
   });
 };
@@ -270,7 +275,7 @@ app.get('/api/ord-req', async (req, res) => {
     res.json(rows);
   } catch (err) {
     console.error('Error fetching ord_req:', err);
-    res.status(500).json({ error: 'Failed to fetch order requests' });
+    res.status(500).json({ error: 'Failed to fetch order requests', details: err.message });
   }
 });
 
@@ -318,7 +323,7 @@ app.post('/api/ord-req/final-bill', async (req, res) => {
       return res.status(404).json({ error: 'No records found for this Request No.' });
     }
 
-    for (let item of ordResult.rows) {
+    for (const item of ordResult.rows) {
       const saleNo = 'S' + Date.now() + Math.floor(Math.random() * 1000);
 
       const saleQuery = `
@@ -589,13 +594,28 @@ app.delete('/api/ord-req/:req_no/:it_code', handleOrdReqDelete);
 app.delete('/api/ord-req/:req_no/:it_code/:item_size', handleOrdReqDelete);
 
 // ==========================================================
-// 3. FRONTEND ROUTES
+// 3. API 404 & FRONTEND ROUTES
 // ==========================================================
-app.get('/', serveIndexHtml);
-app.get('/*splat', serveIndexHtml);
-
-app.listen(PORT, () => {
-  console.log(`Server running on http://localhost:${PORT}`);
+app.use('/api', (req, res) => {
+  res.status(404).json({ error: `API route not found: ${req.method} ${req.originalUrl}` });
 });
+
+app.get('/', serveIndexHtml);
+app.get('/{*splat}', serveIndexHtml);
+
+// JSON error fallback
+app.use((err, req, res, next) => {
+  console.error('Unhandled server error:', err);
+  if (req.originalUrl.startsWith('/api')) {
+    return res.status(500).json({ error: 'Internal server error', details: err.message });
+  }
+  res.status(500).send('Internal server error');
+});
+
+if (require.main === module) {
+  app.listen(PORT, () => {
+    console.log(`Server running on http://localhost:${PORT}`);
+  });
+}
 
 module.exports = app;
