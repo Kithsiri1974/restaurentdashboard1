@@ -8,11 +8,22 @@ const PORT = process.env.PORT || 3000;
 
 // PostgreSQL Connection Setup (Neon Cloud DB)
 const connectionString = process.env.DATABASE_URL;
+if (!connectionString) {
+  console.warn('DATABASE_URL is not set. Database queries will fail until configured.');
+}
+
 const pool = new Pool({
   connectionString,
-  ssl: connectionString && !connectionString.includes('localhost')
+  ssl: connectionString && !connectionString.includes('localhost') && !connectionString.includes('127.0.0.1')
     ? { rejectUnauthorized: false }
-    : false
+    : false,
+  max: 5,
+  idleTimeoutMillis: 30000,
+  connectionTimeoutMillis: 10000
+});
+
+pool.on('error', (err) => {
+  console.error('Unexpected PostgreSQL pool error:', err);
 });
 
 // Middleware
@@ -23,7 +34,7 @@ const publicDir = path.join(__dirname, 'public');
 app.use(express.static(publicDir, { index: false }));
 app.use(express.static(__dirname, { index: false }));
 
-// Import separate route module for Order Requests (ord_req table)
+// Import separate route module for Order Requests (ord_req table) if present
 let orderRequestsRouter;
 try {
   orderRequestsRouter = require('./api/ordReq')(pool);
@@ -31,7 +42,7 @@ try {
   try {
     orderRequestsRouter = require('./ordReq')(pool);
   } catch (err) {
-    console.error('Could not load ordReq route module:', err.message);
+    // Optional module not present; inline /api/ord-req routes below handle requests.
   }
 }
 
@@ -51,6 +62,23 @@ const serveIndexHtml = (req, res) => {
     }
   });
 };
+
+// ==========================================================
+// HEALTH CHECK (Verify Vercel -> Neon connectivity)
+// ==========================================================
+app.get('/api/health', async (req, res) => {
+  try {
+    const result = await pool.query('SELECT NOW() AS now, current_database() AS db');
+    res.json({ ok: true, db: result.rows[0].db, now: result.rows[0].now });
+  } catch (err) {
+    console.error('Health check failed:', err);
+    res.status(500).json({
+      ok: false,
+      hasDatabaseUrl: Boolean(connectionString),
+      error: err.message
+    });
+  }
+});
 
 // ==========================================================
 // 0. USERS / STEWARDS ENDPOINT
@@ -112,7 +140,7 @@ app.get('/api/stock-view', async (req, res) => {
     res.json(rows);
   } catch (err) {
     console.error('Error fetching stock view:', err);
-    res.status(500).json({ error: 'Failed to retrieve stock data' });
+    res.status(500).json({ error: 'Failed to retrieve stock data', details: err.message });
   }
 });
 
@@ -159,7 +187,7 @@ app.post('/api/stock', async (req, res) => {
     res.status(201).json({ success: true, message: 'Stock item added successfully' });
   } catch (err) {
     console.error('Error adding stock item:', err);
-    res.status(500).json({ error: 'Failed to add stock item' });
+    res.status(500).json({ error: 'Failed to add stock item', details: err.message });
   }
 });
 
@@ -207,7 +235,7 @@ app.put('/api/stock/:it_code/:item_size', async (req, res) => {
     res.json({ success: true, message: 'Stock item updated successfully' });
   } catch (err) {
     console.error('Error updating stock item:', err);
-    res.status(500).json({ error: 'Failed to update item' });
+    res.status(500).json({ error: 'Failed to update item', details: err.message });
   }
 });
 
@@ -225,7 +253,7 @@ app.delete('/api/stock/:it_code/:item_size', async (req, res) => {
     res.json({ success: true, message: 'Item deleted successfully' });
   } catch (err) {
     console.error('Error deleting item:', err);
-    res.status(500).json({ error: 'Failed to delete item' });
+    res.status(500).json({ error: 'Failed to delete item', details: err.message });
   }
 });
 
@@ -388,7 +416,7 @@ app.post('/api/ord-req', async (req, res) => {
     res.status(201).json({ success: true, message: 'Order request created' });
   } catch (err) {
     console.error('Error creating ord_req:', err);
-    res.status(500).json({ error: 'Failed to create order request' });
+    res.status(500).json({ error: 'Failed to create order request', details: err.message });
   }
 });
 
@@ -585,7 +613,7 @@ const handleOrdReqDelete = async (req, res) => {
     res.json({ success: true, message: 'Order request deleted successfully' });
   } catch (err) {
     console.error('Error deleting ord_req:', err);
-    res.status(500).json({ error: 'Failed to delete order request' });
+    res.status(500).json({ error: 'Failed to delete order request', details: err.message });
   }
 };
 
