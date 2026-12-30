@@ -26,9 +26,38 @@ function escapeAttr(val) {
     return escapeHtml(val).replace(/`/g, '&#96;');
 }
 
+async function fetchJsonSafe(url, options = {}) {
+    const response = await fetch(url, options);
+    const rawText = await response.text();
+    const contentType = (response.headers.get('content-type') || '').toLowerCase();
+
+    let parsed = null;
+    if (rawText) {
+        try {
+            parsed = JSON.parse(rawText);
+        } catch (_) {
+            if (!response.ok) {
+                throw new Error(`HTTP ${response.status}: ${rawText.slice(0, 160)}`);
+            }
+            throw new Error(
+                `Expected JSON from ${url} (content-type: ${contentType || 'unknown'}), got: ${rawText.slice(0, 160)}`
+            );
+        }
+    }
+
+    if (!response.ok) {
+        const message =
+            (parsed && (parsed.error || parsed.message)) ||
+            rawText.slice(0, 160) ||
+            `HTTP ${response.status}`;
+        throw new Error(message);
+    }
+
+    return parsed;
+}
+
 // Execute on DOM Load
 document.addEventListener('DOMContentLoaded', () => {
-    // Attach event listener for Item Type change
     const typeSelect = document.getElementById('itemTypeSelect');
     if (typeSelect) {
         typeSelect.addEventListener('change', () => {
@@ -37,19 +66,16 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    // Attach event listener for Item Category change
     const catSelect = document.getElementById('itemCatSelect');
     if (catSelect) {
         catSelect.addEventListener('change', filterStockItems);
     }
 
-    // Attach event listener for Stock Search input
     const stockSearch = document.getElementById('searchInput');
     if (stockSearch) {
         stockSearch.addEventListener('input', filterStockItems);
     }
 
-    // Attach event listeners for Order Request Search and Filters
     const ordSearch = document.getElementById('ordSearchInput');
     if (ordSearch) {
         ordSearch.addEventListener('input', () => fetchOrderReqData(false, false));
@@ -65,37 +91,31 @@ document.addEventListener('DOMContentLoaded', () => {
         filterReqNo.addEventListener('change', () => fetchOrderReqData(false, false));
     }
 
-    // Stock Form submit event
     const form = document.getElementById('detailsForm');
     if (form) {
         form.addEventListener('submit', handleFormSubmit);
     }
 
-    // Stock Form cancel button click event
     const cancelBtn = document.getElementById('cancelBtn');
     if (cancelBtn) {
         cancelBtn.addEventListener('click', resetForm);
     }
 
-    // Order Request Form submit event
     const ordForm = document.getElementById('ordReqForm');
     if (ordForm) {
         ordForm.addEventListener('submit', handleOrdFormSubmit);
     }
 
-    // Order Request Form cancel button click event
     const ordCancelBtn = document.getElementById('ordCancelBtn');
     if (ordCancelBtn) {
         ordCancelBtn.addEventListener('click', resetOrdForm);
     }
 
-    // Event listener for Picture Link changes (live picture preview)
     const picLinkInput = document.getElementById('inpPicLink');
     if (picLinkInput) {
         picLinkInput.addEventListener('input', updatePicturePreview);
     }
 
-    // Load initial workspace if available
     const ordWorkspace = document.getElementById('orderReqWorkspace');
     if (ordWorkspace && ordWorkspace.style.display !== 'none') {
         showOrderReq();
@@ -114,7 +134,7 @@ function playBellSound() {
         const gainNode = audioCtx.createGain();
 
         oscillator.type = 'sine';
-        oscillator.frequency.setValueAtTime(880, audioCtx.currentTime); // A5 note
+        oscillator.frequency.setValueAtTime(880, audioCtx.currentTime);
 
         gainNode.gain.setValueAtTime(0.3, audioCtx.currentTime);
         gainNode.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + 1.2);
@@ -181,10 +201,8 @@ function stopAutoRefresh() {
 // ==========================================================
 async function fetchStockData() {
     try {
-        const response = await fetch(`${API_BASE_URL}/api/stock-view`, { cache: 'no-store' });
-        if (!response.ok) throw new Error('Failed to fetch stock records');
-
-        stockData = await response.json();
+        const data = await fetchJsonSafe(`${API_BASE_URL}/api/stock-view`, { cache: 'no-store' });
+        stockData = Array.isArray(data) ? data : [];
 
         populateTypeDropdown(stockData);
         updateCategoryDropdown();
@@ -377,7 +395,6 @@ function formatDateForInput(dateString, isDateTime) {
     return isDateTime ? isoStr.substring(0, 16) : isoStr.substring(0, 10);
 }
 
-// Formats "2026-12-23 01:56" or ISO date string -> "Dec 23 01:56"
 function formatDateTimeForDisplay(dateString) {
     if (!dateString) return '';
     const cleaned = String(dateString).trim().replace(/\s+/g, ' ');
@@ -456,13 +473,11 @@ async function handleFormSubmit(e) {
     const method = isEditing ? 'PUT' : 'POST';
 
     try {
-        const response = await fetch(url, {
-            method: method,
+        await fetchJsonSafe(url, {
+            method,
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(itemData)
         });
-
-        if (!response.ok) throw new Error(`Failed to ${isEditing ? 'update' : 'create'} record`);
 
         alert(`Item ${isEditing ? 'updated' : 'created'} successfully!`);
         resetForm();
@@ -477,17 +492,16 @@ async function deleteStockItem(itCode, itemSize) {
     if (!confirm(`Are you sure you want to delete item ${itCode} (${itemSize})?`)) return;
 
     try {
-        const response = await fetch(`${API_BASE_URL}/api/stock/${encodeURIComponent(itCode)}/${encodeURIComponent(itemSize)}`, {
-            method: 'DELETE'
-        });
-
-        if (!response.ok) throw new Error('Failed to delete item');
+        await fetchJsonSafe(
+            `${API_BASE_URL}/api/stock/${encodeURIComponent(itCode)}/${encodeURIComponent(itemSize)}`,
+            { method: 'DELETE' }
+        );
 
         alert('Item deleted successfully!');
         fetchStockData();
     } catch (err) {
         console.error('Error deleting stock item:', err);
-        alert('Could not delete item.');
+        alert(`Could not delete item. ${err.message}`);
     }
 }
 
@@ -513,12 +527,12 @@ async function fetchOrderReqData(isSilent = false, isBackground = false) {
         if (tableNoValue) params.append('table_no', tableNoValue);
         if (reqNoValue) params.append('req_no', reqNoValue);
 
-        const response = await fetch(`${API_BASE_URL}/api/ord-req?${params.toString()}`, { cache: 'no-store' });
-        if (!response.ok) throw new Error('Failed to fetch order requests');
+        const data = await fetchJsonSafe(`${API_BASE_URL}/api/ord-req?${params.toString()}`, {
+            cache: 'no-store'
+        });
+        const list = Array.isArray(data) ? data : [];
 
-        const data = await response.json();
-
-        orderReqData = data.sort((a, b) => {
+        orderReqData = list.sort((a, b) => {
             const dateA = new Date(a.req_date || 0);
             const dateB = new Date(b.req_date || 0);
             if (dateB - dateA !== 0) return dateB - dateA;
@@ -673,16 +687,11 @@ async function setOrderReqOk(reqNo, itCode, itemSize) {
             req_date: item.req_date ? formatDateForInput(item.req_date, true) : null
         };
 
-        const response = await fetch(`${API_BASE_URL}/api/ord-req`, {
+        await fetchJsonSafe(`${API_BASE_URL}/api/ord-req`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(updatedPayload)
         });
-
-        if (!response.ok) {
-            const errBody = await response.text();
-            throw new Error(errBody || 'Failed to update status on server');
-        }
 
         await fetchOrderReqData(false, false);
     } catch (err) {
@@ -790,16 +799,11 @@ async function handleOrdFormSubmit(e) {
     const method = isEditing ? 'PUT' : 'POST';
 
     try {
-        const response = await fetch(`${API_BASE_URL}/api/ord-req`, {
-            method: method,
+        await fetchJsonSafe(`${API_BASE_URL}/api/ord-req`, {
+            method,
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(reqData)
         });
-
-        if (!response.ok) {
-            const errBody = await response.text();
-            throw new Error(errBody || `Failed to ${isEditing ? 'update' : 'create'} order request`);
-        }
 
         alert(`Order request ${isEditing ? 'updated' : 'created'} successfully!`);
         resetOrdForm();
@@ -810,12 +814,34 @@ async function handleOrdFormSubmit(e) {
     }
 }
 
+async function deleteOrderReq(reqNo, itCode, itemSize) {
+    if (!confirm(`Are you sure you want to delete order request ${reqNo} (${itCode})?`)) return;
+
+    const encodedReq = encodeURIComponent(normKey(reqNo));
+    const encodedCode = encodeURIComponent(normKey(itCode));
+    const encodedSize = encodeURIComponent(normKey(itemSize));
+
+    try {
+        await fetchJsonSafe(`${API_BASE_URL}/api/ord-req/${encodedReq}/${encodedCode}/${encodedSize}`, {
+            method: 'DELETE'
+        });
+
+        alert('Order request deleted successfully!');
+        fetchOrderReqData(false, false);
+    } catch (err) {
+        console.error('Error deleting order request:', err);
+        alert(`Could not delete order request. ${err.message}`);
+    }
+}
+
 function resetOrdForm() {
     const form = document.getElementById('ordReqForm');
     if (form) form.reset();
+
     const origReqNoEl = document.getElementById('selectOrdReqNo');
     const origItCodeEl = document.getElementById('selectOrdItCode');
     const origSizeEl = document.getElementById('selectOrdItSize');
+
     if (origReqNoEl) origReqNoEl.value = '';
     if (origItCodeEl) origItCodeEl.value = '';
     if (origSizeEl) origSizeEl.value = '';
