@@ -7,8 +7,20 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 
 // PostgreSQL Connection Setup (Neon Cloud DB)
-const connectionString = process.env.DATABASE_URL;
-const isLocalDb = !connectionString || /localhost|127\.0\.0\.1/.test(connectionString);
+const rawConnectionString = process.env.DATABASE_URL || '';
+const isLocalDb = !rawConnectionString || /localhost|127\.0\.0.1/.test(rawConnectionString);
+
+// Strip sslmode from the query string if present so pg doesn't override the explicit ssl object
+let connectionString = rawConnectionString;
+try {
+  if (rawConnectionString) {
+    const parsedUrl = new URL(rawConnectionString);
+    parsedUrl.searchParams.delete('sslmode');
+    connectionString = parsedUrl.toString();
+  }
+} catch (_) {
+  connectionString = rawConnectionString;
+}
 
 const pool = new Pool({
   connectionString,
@@ -25,7 +37,7 @@ pool.on('error', (err) => {
 // Middleware
 app.use(express.json());
 
-// Serve static assets from public and root folders (without hijacking /api)
+// Serve static assets from public and root folders without hijacking /api
 const publicDir = path.join(__dirname, 'public');
 app.use(express.static(publicDir, { index: false }));
 app.use(express.static(__dirname, { index: false }));
@@ -70,7 +82,7 @@ app.get('/api/health', async (req, res) => {
     console.error('Health check failed:', err);
     res.status(500).json({
       ok: false,
-      hasDatabaseUrl: Boolean(connectionString),
+      hasDatabaseUrl: Boolean(rawConnectionString),
       error: err.message
     });
   }
@@ -253,343 +265,345 @@ app.delete('/api/stock/:it_code/:item_size', async (req, res) => {
 // ==========================================================
 // 2. ORDER REQUEST ENDPOINTS (ord_req table)
 // ==========================================================
-app.get('/api/ord-req', async (req, res) => {
-  try {
-    const search = String(req.query.search || '').trim();
-    const tableNo = String(req.query.table_no || '').trim();
-    const reqNo = String(req.query.req_no || '').trim();
+if (!orderRequestsRouter) {
+  app.get('/api/ord-req', async (req, res) => {
+    try {
+      const search = String(req.query.search || '').trim();
+      const tableNo = String(req.query.table_no || '').trim();
+      const reqNo = String(req.query.req_no || '').trim();
 
-    const conditions = ["(status IS DISTINCT FROM 'COMPLETED')"];
-    const params = [];
+      const conditions = ["(status IS DISTINCT FROM 'COMPLETED')"];
+      const params = [];
 
-    if (tableNo) {
-      params.push(tableNo);
-      conditions.push(`TRIM(COALESCE(table_no, '')) = $${params.length}`);
+      if (tableNo) {
+        params.push(tableNo);
+        conditions.push(`TRIM(COALESCE(table_no, '')) = $${params.length}`);
+      }
+
+      if (reqNo) {
+        params.push(reqNo);
+        conditions.push(`TRIM(COALESCE(req_no, '')) = $${params.length}`);
+      }
+
+      if (search) {
+        params.push(`%${search}%`);
+        const p = `$${params.length}`;
+        conditions.push(`(
+          COALESCE(req_no, '') ILIKE ${p}
+          OR COALESCE(it_code, '') ILIKE ${p}
+          OR COALESCE(it_desc, '') ILIKE ${p}
+          OR COALESCE(item_size, '') ILIKE ${p}
+          OR COALESCE(table_no, '') ILIKE ${p}
+        )`);
+      }
+
+      const query = `
+        SELECT *
+        FROM ord_req
+        WHERE ${conditions.join(' AND ')}
+        ORDER BY req_date DESC, req_no DESC
+      `;
+
+      const { rows } = await pool.query(query, params);
+      res.json(rows);
+    } catch (err) {
+      console.error('Error fetching ord_req:', err);
+      res.status(500).json({ error: 'Failed to fetch order requests', details: err.message });
+    }
+  });
+
+  app.get('/api/ord-req/print-bill/:req_no', async (req, res) => {
+    const { req_no } = req.params;
+    try {
+      const query = `
+        SELECT o.*, COALESCE(s.it_uprise_sal, 0) AS unit_price 
+        FROM ord_req o
+        LEFT JOIN stock_mast s
+          ON o.it_code = s.it_code
+         AND (COALESCE(o.item_size, '') = COALESCE(s.item_size, '') OR COALESCE(s.item_size, '') = '')
+        WHERE o.req_no = $1
+      `;
+      const { rows } = await pool.query(query, [req_no]);
+      if (rows.length === 0) {
+        return res.status(404).json({ error: 'No items found for this request number' });
+      }
+      res.json(rows);
+    } catch (err) {
+      console.error('Error fetching bill for printing:', err);
+      res.status(500).json({ error: 'Failed to retrieve bill items', details: err.message });
+    }
+  });
+
+  app.post('/api/ord-req/final-bill', async (req, res) => {
+    const { req_no } = req.body;
+    if (!req_no) {
+      return res.status(400).json({ error: 'Request number is required' });
     }
 
-    if (reqNo) {
-      params.push(reqNo);
-      conditions.push(`TRIM(COALESCE(req_no, '')) = $${params.length}`);
-    }
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
 
-    if (search) {
-      params.push(`%${search}%`);
-      const p = `$${params.length}`;
-      conditions.push(`(
-        COALESCE(req_no, '') ILIKE ${p}
-        OR COALESCE(it_code, '') ILIKE ${p}
-        OR COALESCE(it_desc, '') ILIKE ${p}
-        OR COALESCE(item_size, '') ILIKE ${p}
-        OR COALESCE(table_no, '') ILIKE ${p}
-      )`);
-    }
+      const ordResult = await client.query(`SELECT * FROM ord_req WHERE req_no = $1`, [req_no]);
+      if (ordResult.rows.length === 0) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'No records found for this Request No.' });
+      }
 
-    const query = `
-      SELECT *
-      FROM ord_req
-      WHERE ${conditions.join(' AND ')}
-      ORDER BY req_date DESC, req_no DESC
-    `;
+      for (const item of ordResult.rows) {
+        const saleNo = 'S' + Date.now() + Math.floor(Math.random() * 1000);
+        await client.query(
+          `INSERT INTO sale (sal_no, sal_date, sal_date1, table_no, it_code, item_size, qty, it_desc, teleno, req_no)
+           VALUES ($1, NOW(), CURRENT_DATE, $2, $3, $4, $5, $6, $7, $8)`,
+          [
+            saleNo,
+            item.table_no || null,
+            item.it_code,
+            (item.item_size || '').trim(),
+            item.req_qty ?? item.qty ?? 1,
+            item.it_desc || null,
+            item.teleno || null,
+            item.req_no
+          ]
+        );
+      }
 
-    const { rows } = await pool.query(query, params);
-    res.json(rows);
-  } catch (err) {
-    console.error('Error fetching ord_req:', err);
-    res.status(500).json({ error: 'Failed to fetch order requests', details: err.message });
-  }
-});
-
-app.get('/api/ord-req/print-bill/:req_no', async (req, res) => {
-  const { req_no } = req.params;
-  try {
-    const query = `
-      SELECT o.*, COALESCE(s.it_uprise_sal, 0) AS unit_price 
-      FROM ord_req o
-      LEFT JOIN stock_mast s
-        ON o.it_code = s.it_code
-       AND (COALESCE(o.item_size, '') = COALESCE(s.item_size, '') OR COALESCE(s.item_size, '') = '')
-      WHERE o.req_no = $1
-    `;
-    const { rows } = await pool.query(query, [req_no]);
-    if (rows.length === 0) {
-      return res.status(404).json({ error: 'No items found for this request number' });
-    }
-    res.json(rows);
-  } catch (err) {
-    console.error('Error fetching bill for printing:', err);
-    res.status(500).json({ error: 'Failed to retrieve bill items', details: err.message });
-  }
-});
-
-app.post('/api/ord-req/final-bill', async (req, res) => {
-  const { req_no } = req.body;
-  if (!req_no) {
-    return res.status(400).json({ error: 'Request number is required' });
-  }
-
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-
-    const ordResult = await client.query(`SELECT * FROM ord_req WHERE req_no = $1`, [req_no]);
-    if (ordResult.rows.length === 0) {
+      await client.query(`UPDATE ord_req SET billfinal = 'Yes', status = 'COMPLETED' WHERE req_no = $1`, [req_no]);
+      await client.query('COMMIT');
+      res.json({ success: true, message: 'Bill finalized successfully.' });
+    } catch (err) {
       await client.query('ROLLBACK');
-      return res.status(404).json({ error: 'No records found for this Request No.' });
+      console.error('Error finalizing bill:', err);
+      res.status(500).json({ error: 'Internal server error during bill finalization', details: err.message });
+    } finally {
+      client.release();
     }
+  });
 
-    for (const item of ordResult.rows) {
-      const saleNo = 'S' + Date.now() + Math.floor(Math.random() * 1000);
-      await client.query(
-        `INSERT INTO sale (sal_no, sal_date, sal_date1, table_no, it_code, item_size, qty, it_desc, teleno, req_no)
-         VALUES ($1, NOW(), CURRENT_DATE, $2, $3, $4, $5, $6, $7, $8)`,
+  app.post('/api/ord-req', async (req, res) => {
+    const { req_no, req_date, table_no, it_code, it_desc, item_size, req_qty, qty, it_unit, teleno, status, req_ok, remarks, user, user_name } = req.body;
+
+    const isOk = req_ok ?? false;
+    const initialTimeOk = isOk ? new Date() : null;
+    const assignedUser = (user || user_name || '').trim() || null;
+
+    try {
+      await pool.query(
+        `INSERT INTO ord_req (req_no, req_date, table_no, it_code, it_desc, item_size, req_qty, it_unit, teleno, status, req_ok, time_ok, remarks, "user")
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
         [
-          saleNo,
-          item.table_no || null,
-          item.it_code,
-          (item.item_size || '').trim(),
-          item.req_qty ?? item.qty ?? 1,
-          item.it_desc || null,
-          item.teleno || null,
-          item.req_no
+          req_no,
+          req_date || new Date(),
+          table_no || null,
+          it_code,
+          it_desc || null,
+          item_size ? String(item_size).trim() : null,
+          req_qty ?? qty ?? 1,
+          it_unit || null,
+          teleno || null,
+          status || 'PENDING',
+          isOk,
+          initialTimeOk,
+          remarks || null,
+          assignedUser
         ]
       );
+      res.status(201).json({ success: true, message: 'Order request created' });
+    } catch (err) {
+      console.error('Error creating ord_req:', err);
+      res.status(500).json({ error: 'Failed to create order request', details: err.message });
+    }
+  });
+
+  const handleOrdReqUpdate = async (req, res) => {
+    const {
+      orig_req_no, orig_it_code, orig_item_size,
+      req_no, req_date, table_no, it_code, it_desc,
+      item_size, req_qty, qty, it_unit, teleno, status, req_ok, remarks,
+      user, user_name, steward_name
+    } = req.body;
+
+    const matchReqNo = (req.params.req_no || orig_req_no || req_no || '').trim();
+    const matchItCode = (req.params.it_code || orig_it_code || it_code || '').trim();
+    const matchItemSize = (req.params.item_size ?? orig_item_size ?? item_size ?? '').trim();
+
+    const newItCode = (it_code || matchItCode || '').trim();
+    const newItemSize = (item_size ?? matchItemSize ?? '').trim();
+    const assignedUser = (user || user_name || steward_name || '').trim() || null;
+
+    if (!matchReqNo) {
+      return res.status(400).json({ error: 'Order request number (req_no) is required' });
     }
 
-    await client.query(`UPDATE ord_req SET billfinal = 'Yes', status = 'COMPLETED' WHERE req_no = $1`, [req_no]);
-    await client.query('COMMIT');
-    res.json({ success: true, message: 'Bill finalized successfully.' });
-  } catch (err) {
-    await client.query('ROLLBACK');
-    console.error('Error finalizing bill:', err);
-    res.status(500).json({ error: 'Internal server error during bill finalization', details: err.message });
-  } finally {
-    client.release();
-  }
-});
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
 
-app.post('/api/ord-req', async (req, res) => {
-  const { req_no, req_date, table_no, it_code, it_desc, item_size, req_qty, qty, it_unit, teleno, status, req_ok, remarks, user, user_name } = req.body;
+      const rawQty = req_qty ?? qty;
+      const parsedQty = !isNaN(parseFloat(rawQty)) ? parseFloat(rawQty) : 1;
 
-  const isOk = req_ok ?? false;
-  const initialTimeOk = isOk ? new Date() : null;
-  const assignedUser = (user || user_name || '').trim() || null;
+      let parsedDate = null;
+      if (req_date && !isNaN(Date.parse(req_date))) {
+        parsedDate = new Date(req_date);
+      }
 
-  try {
-    await pool.query(
-      `INSERT INTO ord_req (req_no, req_date, table_no, it_code, it_desc, item_size, req_qty, it_unit, teleno, status, req_ok, time_ok, remarks, "user")
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
-      [
-        req_no,
-        req_date || new Date(),
-        table_no || null,
-        it_code,
-        it_desc || null,
-        item_size ? String(item_size).trim() : null,
-        req_qty ?? qty ?? 1,
-        it_unit || null,
-        teleno || null,
-        status || 'PENDING',
-        isOk,
-        initialTimeOk,
-        remarks || null,
-        assignedUser
-      ]
-    );
-    res.status(201).json({ success: true, message: 'Order request created' });
-  } catch (err) {
-    console.error('Error creating ord_req:', err);
-    res.status(500).json({ error: 'Failed to create order request', details: err.message });
-  }
-});
+      const isOk = typeof req_ok === 'boolean'
+        ? req_ok
+        : (req_ok === 'true' || req_ok === 1 || req_ok === '1');
 
-const handleOrdReqUpdate = async (req, res) => {
-  const {
-    orig_req_no, orig_it_code, orig_item_size,
-    req_no, req_date, table_no, it_code, it_desc,
-    item_size, req_qty, qty, it_unit, teleno, status, req_ok, remarks,
-    user, user_name, steward_name
-  } = req.body;
+      if (newItCode) {
+        const stockResult = await client.query(
+          `SELECT item_type, it_desc FROM stock_mast
+           WHERE it_code = $1
+             AND ($2::text = '' OR COALESCE(item_size, '') = $2::text)
+           LIMIT 1`,
+          [newItCode, newItemSize]
+        );
 
-  const matchReqNo = (req.params.req_no || orig_req_no || req_no || '').trim();
-  const matchItCode = (req.params.it_code || orig_it_code || it_code || '').trim();
-  const matchItemSize = (req.params.item_size ?? orig_item_size ?? item_size ?? '').trim();
+        if (stockResult.rows.length > 0) {
+          const itemType = (stockResult.rows[0].item_type || '').toLowerCase();
+          const itemDesc = it_desc || stockResult.rows[0].it_desc || null;
 
-  const newItCode = (it_code || matchItCode || '').trim();
-  const newItemSize = (item_size ?? matchItemSize ?? '').trim();
-  const assignedUser = (user || user_name || steward_name || '').trim() || null;
-
-  if (!matchReqNo) {
-    return res.status(400).json({ error: 'Order request number (req_no) is required' });
-  }
-
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-
-    const rawQty = req_qty ?? qty;
-    const parsedQty = !isNaN(parseFloat(rawQty)) ? parseFloat(rawQty) : 1;
-
-    let parsedDate = null;
-    if (req_date && !isNaN(Date.parse(req_date))) {
-      parsedDate = new Date(req_date);
-    }
-
-    const isOk = typeof req_ok === 'boolean'
-      ? req_ok
-      : (req_ok === 'true' || req_ok === 1 || req_ok === '1');
-
-    if (newItCode) {
-      const stockResult = await client.query(
-        `SELECT item_type, it_desc FROM stock_mast
-         WHERE it_code = $1
-           AND ($2::text = '' OR COALESCE(item_size, '') = $2::text)
-         LIMIT 1`,
-        [newItCode, newItemSize]
-      );
-
-      if (stockResult.rows.length > 0) {
-        const itemType = (stockResult.rows[0].item_type || '').toLowerCase();
-        const itemDesc = it_desc || stockResult.rows[0].it_desc || null;
-
-        if (itemType === 'kic') {
-          const kotNo = 'KOT-' + Date.now();
-          await client.query('SAVEPOINT kot_insert');
-          try {
-            await client.query(
-              `INSERT INTO "kot" (kot_no, kot_date, kot_date1, table_no, it_code, item_size, qty, it_desc, creatbill, user_name, steward_name, repprinted)
-               VALUES ($1, NOW(), CURRENT_DATE, $2, $3, $4, $5, $6, false, $7, $8, false)`,
-              [kotNo, table_no || null, newItCode, newItemSize, parsedQty, itemDesc, user_name || assignedUser, steward_name || assignedUser]
-            );
-            await client.query('RELEASE SAVEPOINT kot_insert');
-          } catch (kotErr) {
-            await client.query('ROLLBACK TO SAVEPOINT kot_insert');
-            console.warn('KOT insert skipped/failed:', kotErr.message);
-          }
-        } else if (itemType === 'bar') {
-          const botNo = 'BOT-' + Date.now();
-          await client.query('SAVEPOINT bot_insert');
-          try {
-            await client.query(
-              `INSERT INTO bot (bot_no, bot_date, bot_date1, table_no, it_code, item_size, qty, it_desc)
-               VALUES ($1, NOW(), CURRENT_DATE, $2, $3, $4, $5, $6)`,
-              [botNo, table_no || null, newItCode, newItemSize, parsedQty, itemDesc]
-            );
-            await client.query('RELEASE SAVEPOINT bot_insert');
-          } catch (botErr) {
-            await client.query('ROLLBACK TO SAVEPOINT bot_insert');
-            console.warn('BOT insert skipped:', botErr.message);
+          if (itemType === 'kic') {
+            const kotNo = 'KOT-' + Date.now();
+            await client.query('SAVEPOINT kot_insert');
+            try {
+              await client.query(
+                `INSERT INTO "kot" (kot_no, kot_date, kot_date1, table_no, it_code, item_size, qty, it_desc, creatbill, user_name, steward_name, repprinted)
+                 VALUES ($1, NOW(), CURRENT_DATE, $2, $3, $4, $5, $6, false, $7, $8, false)`,
+                [kotNo, table_no || null, newItCode, newItemSize, parsedQty, itemDesc, user_name || assignedUser, steward_name || assignedUser]
+              );
+              await client.query('RELEASE SAVEPOINT kot_insert');
+            } catch (kotErr) {
+              await client.query('ROLLBACK TO SAVEPOINT kot_insert');
+              console.warn('KOT insert skipped/failed:', kotErr.message);
+            }
+          } else if (itemType === 'bar') {
+            const botNo = 'BOT-' + Date.now();
+            await client.query('SAVEPOINT bot_insert');
+            try {
+              await client.query(
+                `INSERT INTO bot (bot_no, bot_date, bot_date1, table_no, it_code, item_size, qty, it_desc)
+                 VALUES ($1, NOW(), CURRENT_DATE, $2, $3, $4, $5, $6)`,
+                [botNo, table_no || null, newItCode, newItemSize, parsedQty, itemDesc]
+              );
+              await client.query('RELEASE SAVEPOINT bot_insert');
+            } catch (botErr) {
+              await client.query('ROLLBACK TO SAVEPOINT bot_insert');
+              console.warn('BOT insert skipped:', botErr.message);
+            }
           }
         }
       }
-    }
 
-    const existingRowQuery = await client.query(
-      `SELECT req_ok, time_ok, "user" FROM ord_req
-       WHERE req_no = $1
-         AND ($2::text = '' OR it_code = $2::text)
-         AND COALESCE(item_size, '') = $3::text
-       LIMIT 1`,
-      [matchReqNo, matchItCode, matchItemSize]
-    );
+      const existingRowQuery = await client.query(
+        `SELECT req_ok, time_ok, "user" FROM ord_req
+         WHERE req_no = $1
+           AND ($2::text = '' OR it_code = $2::text)
+           AND COALESCE(item_size, '') = $3::text
+         LIMIT 1`,
+        [matchReqNo, matchItCode, matchItemSize]
+      );
 
-    let finalTimeOk = null;
-    let finalUser = assignedUser;
+      let finalTimeOk = null;
+      let finalUser = assignedUser;
 
-    if (existingRowQuery.rows.length > 0) {
-      const currentReqOk = existingRowQuery.rows[0].req_ok;
-      const currentTimeOk = existingRowQuery.rows[0].time_ok;
-      finalUser = assignedUser ?? existingRowQuery.rows[0].user ?? null;
-      finalTimeOk = isOk ? (!currentReqOk || !currentTimeOk ? new Date() : currentTimeOk) : null;
-    }
+      if (existingRowQuery.rows.length > 0) {
+        const currentReqOk = existingRowQuery.rows[0].req_ok;
+        const currentTimeOk = existingRowQuery.rows[0].time_ok;
+        finalUser = assignedUser ?? existingRowQuery.rows[0].user ?? null;
+        finalTimeOk = isOk ? (!currentReqOk || !currentTimeOk ? new Date() : currentTimeOk) : null;
+      }
 
-    const result = await client.query(
-      `UPDATE ord_req
-       SET
-         req_date = COALESCE($1, req_date),
-         table_no = $2,
-         it_code = COALESCE($3, it_code),
-         it_desc = $4,
-         item_size = $5,
-         req_qty = $6,
-         it_unit = $7,
-         teleno = $8,
-         status = $9,
-         req_ok = $10,
-         time_ok = $11,
-         remarks = $12,
-         "user" = $13
-       WHERE req_no = $14
-         AND ($15::text = '' OR it_code = $15::text)
-         AND COALESCE(item_size, '') = $16::text`,
-      [
-        parsedDate,
-        table_no || null,
-        newItCode || null,
-        it_desc || null,
-        newItemSize || null,
-        parsedQty,
-        it_unit || null,
-        teleno || null,
-        status || 'PENDING',
-        isOk,
-        finalTimeOk,
-        remarks || null,
-        finalUser,
-        matchReqNo,
-        matchItCode,
-        matchItemSize
-      ]
-    );
+      const result = await client.query(
+        `UPDATE ord_req
+         SET
+           req_date = COALESCE($1, req_date),
+           table_no = $2,
+           it_code = COALESCE($3, it_code),
+           it_desc = $4,
+           item_size = $5,
+           req_qty = $6,
+           it_unit = $7,
+           teleno = $8,
+           status = $9,
+           req_ok = $10,
+           time_ok = $11,
+           remarks = $12,
+           "user" = $13
+         WHERE req_no = $14
+           AND ($15::text = '' OR it_code = $15::text)
+           AND COALESCE(item_size, '') = $16::text`,
+        [
+          parsedDate,
+          table_no || null,
+          newItCode || null,
+          it_desc || null,
+          newItemSize || null,
+          parsedQty,
+          it_unit || null,
+          teleno || null,
+          status || 'PENDING',
+          isOk,
+          finalTimeOk,
+          remarks || null,
+          finalUser,
+          matchReqNo,
+          matchItCode,
+          matchItemSize
+        ]
+      );
 
-    if (result.rowCount === 0) {
+      if (result.rowCount === 0) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'Order request not found or no rows altered' });
+      }
+
+      await client.query('COMMIT');
+      res.json({ success: true, message: 'Order request updated successfully' });
+    } catch (err) {
       await client.query('ROLLBACK');
-      return res.status(404).json({ error: 'Order request not found or no rows altered' });
+      console.error('FULL DATABASE ERROR UPDATING ORD_REQ:', err);
+      res.status(500).json({ error: 'Failed to update order request', details: err.message });
+    } finally {
+      client.release();
     }
+  };
 
-    await client.query('COMMIT');
-    res.json({ success: true, message: 'Order request updated successfully' });
-  } catch (err) {
-    await client.query('ROLLBACK');
-    console.error('FULL DATABASE ERROR UPDATING ORD_REQ:', err);
-    res.status(500).json({ error: 'Failed to update order request', details: err.message });
-  } finally {
-    client.release();
-  }
-};
+  app.post('/api/ord-req/ok', async (req, res) => {
+    req.body = { ...req.body, req_ok: true };
+    return handleOrdReqUpdate(req, res);
+  });
 
-app.post('/api/ord-req/ok', async (req, res) => {
-  req.body = { ...req.body, req_ok: true };
-  return handleOrdReqUpdate(req, res);
-});
+  app.put('/api/ord-req', handleOrdReqUpdate);
+  app.put('/api/ord-req/:req_no', handleOrdReqUpdate);
+  app.put('/api/ord-req/:req_no/:it_code', handleOrdReqUpdate);
+  app.put('/api/ord-req/:req_no/:it_code/:item_size', handleOrdReqUpdate);
 
-app.put('/api/ord-req', handleOrdReqUpdate);
-app.put('/api/ord-req/:req_no', handleOrdReqUpdate);
-app.put('/api/ord-req/:req_no/:it_code', handleOrdReqUpdate);
-app.put('/api/ord-req/:req_no/:it_code/:item_size', handleOrdReqUpdate);
-
-const handleOrdReqDelete = async (req, res) => {
-  const { req_no, it_code, item_size } = req.params;
-  try {
-    const result = await pool.query(
-      `DELETE FROM ord_req 
-       WHERE req_no = $1 
-         AND ($2::text IS NULL OR it_code = $2::text)
-         AND ($3::text IS NULL OR COALESCE(item_size, '') = $3::text)`,
-      [req_no, it_code || null, item_size !== undefined ? item_size.trim() : null]
-    );
-    if (result.rowCount === 0) {
-      return res.status(404).json({ error: 'Order request not found' });
+  const handleOrdReqDelete = async (req, res) => {
+    const { req_no, it_code, item_size } = req.params;
+    try {
+      const result = await pool.query(
+        `DELETE FROM ord_req 
+         WHERE req_no = $1 
+           AND ($2::text IS NULL OR it_code = $2::text)
+           AND ($3::text IS NULL OR COALESCE(item_size, '') = $3::text)`,
+        [req_no, it_code || null, item_size !== undefined ? item_size.trim() : null]
+      );
+      if (result.rowCount === 0) {
+        return res.status(404).json({ error: 'Order request not found' });
+      }
+      res.json({ success: true, message: 'Order request deleted successfully' });
+    } catch (err) {
+      console.error('Error deleting ord_req:', err);
+      res.status(500).json({ error: 'Failed to delete order request', details: err.message });
     }
-    res.json({ success: true, message: 'Order request deleted successfully' });
-  } catch (err) {
-    console.error('Error deleting ord_req:', err);
-    res.status(500).json({ error: 'Failed to delete order request', details: err.message });
-  }
-};
+  };
 
-app.delete('/api/ord-req/:req_no', handleOrdReqDelete);
-app.delete('/api/ord-req/:req_no/:it_code', handleOrdReqDelete);
-app.delete('/api/ord-req/:req_no/:it_code/:item_size', handleOrdReqDelete);
+  app.delete('/api/ord-req/:req_no', handleOrdReqDelete);
+  app.delete('/api/ord-req/:req_no/:it_code', handleOrdReqDelete);
+  app.delete('/api/ord-req/:req_no/:it_code/:item_size', handleOrdReqDelete);
+}
 
 // ==========================================================
 // 3. API 404 & FRONTEND ROUTES
