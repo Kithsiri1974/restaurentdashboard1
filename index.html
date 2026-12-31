@@ -13,14 +13,17 @@
             display: flex;
             align-items: center;
             justify-content: center;
+            padding: 12px;
             z-index: 9999;
         }
         .modal-card {
             background: #fff;
             border: 1px solid #7f9db9;
             padding: 16px 20px;
-            min-width: 320px;
+            width: 100%;
+            min-width: 0;
             max-width: 440px;
+            box-sizing: border-box;
             box-shadow: 0 4px 16px rgba(0,0,0,0.25);
         }
         .modal-title {
@@ -37,9 +40,93 @@
         }
         .modal-actions {
             display: flex;
+            flex-wrap: wrap;
             justify-content: flex-end;
             gap: 8px;
             margin-top: 12px;
+        }
+
+        /* Mobile / small-screen layout overrides */
+        *, *::before, *::after {
+            box-sizing: border-box;
+        }
+
+        @media (max-width: 900px) {
+            html, body {
+                max-width: 100%;
+                overflow-x: hidden;
+            }
+
+            .main-app-container,
+            .workspace-area,
+            .content-split-panel,
+            .table-box-container,
+            .form-box-container {
+                width: 100% !important;
+                max-width: 100% !important;
+                min-width: 0 !important;
+                margin-left: 0 !important;
+                margin-right: 0 !important;
+                position: static !important;
+                left: auto !important;
+                right: auto !important;
+                transform: none !important;
+            }
+
+            .content-split-panel {
+                display: flex !important;
+                flex-direction: column !important;
+                gap: 12px !important;
+            }
+
+            .table-wrapper {
+                width: 100% !important;
+                max-width: 100% !important;
+                overflow-x: auto !important;
+                -webkit-overflow-scrolling: touch;
+            }
+
+            .search-bar-container {
+                display: flex !important;
+                flex-wrap: wrap !important;
+                gap: 8px !important;
+            }
+
+            .search-bar-container input,
+            .search-bar-container select {
+                flex: 1 1 100% !important;
+                width: 100% !important;
+                min-width: 0 !important;
+            }
+
+            .form-grid {
+                display: grid !important;
+                grid-template-columns: 1fr !important;
+                gap: 10px !important;
+            }
+
+            .form-row,
+            .form-row input,
+            .form-row select,
+            .form-row textarea {
+                width: 100% !important;
+                max-width: 100% !important;
+                min-width: 0 !important;
+            }
+
+            .form-row input,
+            .form-row select,
+            .form-row textarea,
+            .modal-card input,
+            .modal-card select {
+                font-size: 16px !important;
+            }
+
+            .form-bottom-actions {
+                display: flex !important;
+                flex-wrap: wrap !important;
+                gap: 8px !important;
+            }
         }
     </style>
 </head>
